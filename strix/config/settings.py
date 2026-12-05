@@ -279,6 +279,16 @@ class RuntimeSettings(BaseSettings):
     backend: str = Field(default="docker", alias="STRIX_RUNTIME_BACKEND")
     # Max screenshot/image tool outputs kept live per agent context (0 = none).
     max_context_images: int = Field(default=3, ge=0, alias="STRIX_MAX_CONTEXT_IMAGES")
+    # Run ``exec_command`` through the SDK's blocking one-shot exec instead of
+    # the interactive PTY. Some sandbox/Docker setups (notably Docker Desktop)
+    # yield a non-TTY command as "Process running …" with empty output almost
+    # immediately and strand the real output in the PTY buffer, where a non-TTY
+    # process can never read it back — so the agent sees no output at all and a
+    # small model loops hunting for it. The one-shot path blocks to completion
+    # and captures stdout/stderr reliably, at the cost of interactive
+    # ``write_stdin`` sessions. ``None`` turns it on under the small-context
+    # profile (set ``STRIX_DISABLE_PTY=false`` to keep the PTY there).
+    disable_pty: bool | None = Field(default=None, alias="STRIX_DISABLE_PTY")
 
 
 class TelemetrySettings(BaseSettings):
@@ -346,3 +356,12 @@ class Settings(BaseSettings):
     telemetry: TelemetrySettings = Field(default_factory=TelemetrySettings)
     integrations: IntegrationSettings = Field(default_factory=IntegrationSettings)
     viewer: ViewerSettings = Field(default_factory=ViewerSettings)
+
+    @property
+    def pty_disabled(self) -> bool:
+        """Whether ``exec_command`` should bypass the PTY for a blocking one-shot
+        exec. Explicit ``STRIX_DISABLE_PTY`` wins; otherwise on under the small
+        profile, where PTY output-capture races are fatal to a small model."""
+        if self.runtime.disable_pty is not None:
+            return self.runtime.disable_pty
+        return self.context.small_profile

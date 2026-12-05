@@ -11,6 +11,8 @@ from agents.sandbox.session.sandbox_session import SandboxSession
 from agents.sandbox.session.sandbox_session_state import SandboxSessionState
 from agents.sandbox.snapshot import NoopSnapshot
 
+from strix.config import load_settings
+
 
 if TYPE_CHECKING:
     import io
@@ -126,7 +128,15 @@ class DeferredSandboxSession(SandboxSession):
         return self._resolved.register_persist_workspace_skip_path(path)
 
     def supports_pty(self) -> bool:
-        return self._resolved.supports_pty() if self._resolved is not None else False
+        if self._resolved is None:
+            return False
+        # Opt out of the PTY path (small profile by default): some sandbox/Docker
+        # setups strand a non-TTY command's output in the PTY buffer, so the
+        # agent never sees it. Reporting no PTY makes the SDK shell tools use the
+        # blocking one-shot exec, which captures stdout/stderr reliably.
+        if load_settings().pty_disabled:
+            return False
+        return self._resolved.supports_pty()
 
     async def running(self) -> bool:
         if self._resolved is None:

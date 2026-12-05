@@ -102,13 +102,21 @@ With a declared window of 100k or less (or `STRIX_CONTEXT_PROFILE=small`) Strix:
 - gives the root agent orchestration tools and workers testing tools, with shortened descriptions, instead of the full set;
 - checks the request size before **every** model call and compacts the conversation when it would not fit, instead of waiting for an overflow error that Ollama and llama.cpp never send;
 - replaces tool results older than a few calls with a one-line stub, and caps each new result more tightly (the full output is still saved in the sandbox);
-- starts sub-agents from their task text alone rather than a copy of the parent's history.
+- starts sub-agents from their task text alone rather than a copy of the parent's history;
+- runs `exec_command` through the blocking one-shot exec instead of the interactive PTY (see below).
+
+### Command output capture (`STRIX_DISABLE_PTY`)
+
+On some sandbox/Docker setups — notably Docker Desktop — a non-TTY command returns as `Process running with session ID …` with **empty output** almost immediately, and the real output is stranded in the PTY buffer where a non-TTY process can never read it back. The agent then sees no output at all and a small model loops, re-running variations and hunting for a file that was only an example in the hint. Under the small profile Strix sidesteps this by reporting no PTY, so the SDK shell tools use the blocking one-shot exec that captures stdout/stderr reliably. The cost is interactive `write_stdin` sessions (REPLs, `nc`, `sqlmap` prompts); background a long command with its output redirected to a file instead (`cmd > /tmp/out.log 2>&1 &`, then read the log).
+
+Set `STRIX_DISABLE_PTY=false` to keep the PTY under the small profile, or `STRIX_DISABLE_PTY=true` to bypass it under the full profile.
 
 | Variable | Default | Meaning |
 |---|---|---|
 | `STRIX_CONTEXT_WINDOW` | unset | Context window of the served model, in tokens |
 | `STRIX_CONTEXT_PROFILE` | `auto` | `small`, `full`, or `auto` (small when the window is 100k or less) |
 | `STRIX_CONTEXT_STALE_TOOL_RESULTS` | `6` in the small profile | Keep this many recent tool results verbatim (`0` keeps all) |
+| `STRIX_DISABLE_PTY` | on under the small profile | Run `exec_command` through the blocking one-shot exec instead of the PTY |
 
 Every other `STRIX_CONTEXT_*` and `STRIX_TOOL_OUTPUT_*` value is derived from the window unless you set it yourself.
 
