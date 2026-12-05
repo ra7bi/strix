@@ -64,13 +64,23 @@ def _model_info(model: str) -> dict[str, int]:
 
 def context_window(model: str) -> int:
     """Input token capacity for ``model`` (configured fallback when unmapped)."""
+    declared = load_settings().context.window_tokens
+    if declared:
+        # The operator knows what the server was started with; LiteLLM only
+        # knows the model family's maximum.
+        return declared
     resolved = _model_info(model)["max_input_tokens"]
     return resolved or load_settings().context.fallback_context_tokens
 
 
 def output_limit(model: str) -> int:
     """Max output tokens for ``model`` (a conservative default when unmapped)."""
-    return _model_info(model)["max_output_tokens"] or _DEFAULT_OUTPUT_TOKENS
+    limit = _model_info(model)["max_output_tokens"] or _DEFAULT_OUTPUT_TOKENS
+    declared = load_settings().context.window_tokens
+    if declared:
+        # Output shares the declared window; never reserve more than an eighth.
+        limit = min(limit, max(512, declared // 8))
+    return limit
 
 
 def count_tokens(model: str, text: str) -> int:

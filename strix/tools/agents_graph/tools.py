@@ -12,6 +12,7 @@ from typing import Any, Literal, get_args
 
 from agents import RunContextWrapper, function_tool
 
+from strix.config import load_settings
 from strix.core.agents import ACTIVE_STATUSES, Status, coordinator_from_context
 from strix.core.execution import notify_parent_on_terminal
 from strix.core.hooks import LLM_TURN_KEY
@@ -583,6 +584,10 @@ async def create_agent(
         )
 
     parent_history = list(ctx.turn_input) if inherit_context and ctx.turn_input else []
+    if load_settings().context.small_profile:
+        # The parent's whole history would fill a small window before the child
+        # takes its first turn; the task text is the only brief it gets.
+        parent_history = []
     try:
         result = await spawner(
             parent_ctx=inner,

@@ -87,6 +87,31 @@ For endpoints behind a private CA, point Strix at your certificate bundle with
 the standard `SSL_CERT_FILE=/path/to/ca-bundle.pem` — never disable TLS
 verification against a real endpoint.
 
+
+## Small-context profile
+
+Stock Strix sends roughly 50k tokens of system prompt and tool schemas on every request and assumes a 200k window for models it does not know. Tell it the window your server was actually started with and it adapts:
+
+```bash
+export STRIX_CONTEXT_WINDOW=32768   # must match num_ctx / --ctx-size on the server
+```
+
+With a declared window of 100k or less (or `STRIX_CONTEXT_PROFILE=small`) Strix:
+
+- sends a short system prompt, with only the scan-mode skill inlined (others load on demand through `load_skill`);
+- gives the root agent orchestration tools and workers testing tools, with shortened descriptions, instead of the full set;
+- checks the request size before **every** model call and compacts the conversation when it would not fit, instead of waiting for an overflow error that Ollama and llama.cpp never send;
+- replaces tool results older than a few calls with a one-line stub, and caps each new result more tightly (the full output is still saved in the sandbox);
+- starts sub-agents from their task text alone rather than a copy of the parent's history.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `STRIX_CONTEXT_WINDOW` | unset | Context window of the served model, in tokens |
+| `STRIX_CONTEXT_PROFILE` | `auto` | `small`, `full`, or `auto` (small when the window is 100k or less) |
+| `STRIX_CONTEXT_STALE_TOOL_RESULTS` | `6` in the small profile | Keep this many recent tool results verbatim (`0` keeps all) |
+
+Every other `STRIX_CONTEXT_*` and `STRIX_TOOL_OUTPUT_*` value is derived from the window unless you set it yourself.
+
 ## Tool calling must return structured `tool_calls`
 
 Strix is entirely tool-driven: every working turn must be a **native** function/tool call. If your inference server returns the tool call as plain assistant text instead of a structured `tool_calls` field, Strix never sees a call it can execute, so the agent makes no real progress — it re-prompts the model for a tool call and gives up once its recovery attempts are exhausted.

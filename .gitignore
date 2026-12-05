@@ -98,3 +98,6 @@ schema.graphql
 /.benchmarks/
 /references/
 /strix_runs_main/
+
+# Local TUI binary copied for testing (build artifact, not source)
+/strix/bin/

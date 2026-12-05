@@ -7,6 +7,7 @@ from typing import Any
 
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
+from strix.config import load_settings
 from strix.skills import get_available_skills, load_skills, skill_search_dirs
 from strix.utils.resource_paths import get_strix_resource_path
 
@@ -28,6 +29,7 @@ def _resolve_skills(
     is_whitebox: bool = False,
     is_root: bool = False,
     is_diff_scoped: bool = False,
+    small: bool = False,
 ) -> list[str]:
     """Build the deduped, ordered skills list for the prompt render.
 
@@ -54,6 +56,10 @@ def _resolve_skills(
     ordered.append(f"scan_modes/{scan_mode}")
     if is_diff_scoped:
         ordered.append("scan_modes/diff")
+    if small:
+        # Small-context profile: only the scan mode rides in every prompt. The
+        # rest (~12k tokens) stays reachable through ``load_skill``.
+        return list(dict.fromkeys(skill for skill in ordered if skill))
     ordered.append("tooling/agent_browser")
     ordered.append("tooling/python")
     ordered.append("analysis/counterevidence")
@@ -107,6 +113,7 @@ def render_system_prompt(
             ),
         )
 
+        small = load_settings().context.small_profile
         shared = {
             name.split("/")[-1]
             for name in _resolve_skills(
@@ -115,6 +122,7 @@ def render_system_prompt(
                 is_whitebox=is_whitebox,
                 is_root=is_root,
                 is_diff_scoped=is_diff_scoped,
+                small=small,
             )
         }
         skills_to_load = _resolve_skills(
@@ -123,6 +131,7 @@ def render_system_prompt(
             is_whitebox=is_whitebox,
             is_root=is_root,
             is_diff_scoped=is_diff_scoped,
+            small=small,
         )
         skill_content = load_skills(
             skills_to_load, supports_images=supports_images, coverage_tools=coverage_tools
@@ -131,7 +140,9 @@ def render_system_prompt(
 
         # Skills every agent of this kind loads come first, so siblings share them
         # as a cached prefix; the ones the caller asked for vary and go after.
-        rendered = env.get_template("system_prompt.jinja").render(
+        template = "system_prompt_small.jinja" if small else "system_prompt.jinja"
+        rendered = env.get_template(template).render(
+            is_whitebox=is_whitebox,
             shared_skill_names=[name for name in skill_content if name in shared],
             requested_skill_names=[name for name in skill_content if name not in shared],
             available_skills=get_available_skills(),

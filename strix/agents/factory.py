@@ -19,6 +19,7 @@ from agents.tool import CustomTool, FunctionTool, Tool
 from pydantic import ValidationError
 
 from strix.agents.prompt import render_system_prompt
+from strix.agents.small_profile import compact_tool, select_small_tools
 from strix.config import load_settings
 from strix.config.tool_call_arguments import describe_malformed_arguments
 from strix.core.action_approvals import check_action, separate_tool_timeout
@@ -875,9 +876,20 @@ def build_strix_agent(
         tools: list[Tool] = [*base_tools, *agent_tools, finish_tool]
     else:
         tools = [*base_tools, *agent_tools, agent_finish]
+    small = load_settings().context.small_profile
+    if small:
+        tools = select_small_tools(
+            tools,
+            is_root=is_root,
+            base_names={getattr(t, "name", "") for t in _BASE_TOOLS},
+            keep={report_tool.name} if not is_root else (),
+            mcp_available=bool((system_prompt_context or {}).get("mcp_available")),
+        )
     if select_tools is not None:
         tools = list(select_tools(is_root=is_root, skills=list(skills or []), tools=tools))
     _ensure_unique_tool_names(tools)
+    if small:
+        tools = [compact_tool(tool) for tool in tools]
     tools = [
         _with_bounded_result(_with_strictness(_with_coerced_arguments(tool), strict_tool_schemas))
         if isinstance(tool, FunctionTool)

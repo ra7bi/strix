@@ -44,6 +44,7 @@ from strix.core.sessions import (
 )
 from strix.llm import request_log
 from strix.llm.compaction import is_context_overflow, maybe_compact
+from strix.llm.input_budget import ContextBudgetExceededError, with_context_budget
 from strix.skills import skill_turn_limit
 
 
@@ -814,6 +815,7 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
 ) -> RunResultBase | None:
     image_strips = 0
     compactions = 0
+    budget_guard = True
     model_retries = 0
     request_log.set_retry_attempt(0)
     while True:
@@ -837,7 +839,9 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
             stream = Runner.run_streamed(
                 agent,
                 input=input_data,
-                run_config=_with_image_scrub(run_config, context),
+                run_config=_with_image_scrub(
+                    with_context_budget(run_config) if budget_guard else run_config, context
+                ),
                 context=context,
                 max_turns=max_turns,
                 session=session,
@@ -910,6 +914,26 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
                     )
                     input_data = []
                     continue
+            if isinstance(exc, ContextBudgetExceededError) and session is not None:
+                # The per-turn budget check stopped the run before a request that
+                # would not fit. This is routine on a small window, so it does
+                # not count against the overflow-recovery limit.
+                try:
+                    compacted = await _compact_session(agent, session, run_config, force=True)
+                except Exception:
+                    logger.exception("budget compaction failed for %s", agent_id)
+                    compacted = False
+                if not compacted:
+                    # Nothing left to summarise: send the request as it is and let
+                    # the provider's own overflow handling decide.
+                    budget_guard = False
+                    logger.warning(
+                        "could not compact %s under its context budget; "
+                        "continuing without the per-turn check",
+                        agent_id,
+                    )
+                input_data = []
+                continue
             if (
                 compactions < _MAX_COMPACTIONS_PER_CYCLE
                 and session is not None

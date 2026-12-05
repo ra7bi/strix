@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import Annotated, Any, Literal
 
-from pydantic import AliasChoices, Field, field_validator
+from pydantic import AliasChoices, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
@@ -13,6 +13,12 @@ ReasoningEffort = Literal["none", "minimal", "low", "medium", "high", "xhigh", "
 ApiType = Literal["responses", "chat_completions"]
 
 DEFAULT_MAX_TURNS = 500
+
+# At or below this declared window ``STRIX_CONTEXT_PROFILE=auto`` picks the small
+# profile. Stock Strix spends ~50k tokens on the prompt and tool schemas alone.
+SMALL_CONTEXT_MAX_TOKENS = 100_000
+
+ContextProfile = Literal["auto", "small", "full"]
 
 
 def _lowercase(value: object) -> object:
@@ -191,6 +197,20 @@ class ContextSettings(BaseSettings):
 
     model_config = _BASE_CONFIG
 
+    # Declared context window of the model actually being served. Set it for
+    # local / small models: LiteLLM does not know how much context an Ollama or
+    # llama.cpp server was started with, and such servers truncate silently
+    # instead of returning an overflow error. Setting it turns on the
+    # small-context profile (see ``small_profile``) and scales every other
+    # budget in this class that was not set explicitly.
+    window_tokens: int | None = Field(default=None, ge=2_048, alias="STRIX_CONTEXT_WINDOW")
+    # ``small``: slim system prompt, role-based toolset, no inherited history,
+    # tight tool-output caps. ``full``: stock behaviour. ``auto``: small when a
+    # window of at most ``SMALL_CONTEXT_MAX_TOKENS`` is declared.
+    profile: ContextProfile = Field(default="auto", alias="STRIX_CONTEXT_PROFILE")
+    # Tool results older than this many tool calls are replaced by a one-line
+    # stub in the model input (0 = keep all). Defaults on under the small profile.
+    stale_tool_results_after: int = Field(default=0, ge=0, alias="STRIX_CONTEXT_STALE_TOOL_RESULTS")
     auto_compact: bool = Field(default=True, alias="STRIX_CONTEXT_AUTO_COMPACT")
     compact_buffer_tokens: int = Field(default=20_000, gt=0, alias="STRIX_CONTEXT_BUFFER_TOKENS")
     keep_tokens: int = Field(default=8_000, gt=0, alias="STRIX_CONTEXT_KEEP_TOKENS")
@@ -204,6 +224,49 @@ class ContextSettings(BaseSettings):
     tool_output_max_bytes: int = Field(
         default=50 * 1024, ge=1024, alias="STRIX_TOOL_OUTPUT_MAX_BYTES"
     )
+
+    @property
+    def small_profile(self) -> bool:
+        """Whether the declared window is small enough to need the slim prompt,
+        slim toolset and per-turn compaction."""
+        if self.profile != "auto":
+            return self.profile == "small"
+        return self.window_tokens is not None and self.window_tokens <= SMALL_CONTEXT_MAX_TOKENS
+
+    @field_validator("profile", mode="before")
+    @classmethod
+    def _normalize_case(cls, value: object) -> object:
+        return _lowercase(value)
+
+    @model_validator(mode="after")
+    def _scale_to_window(self) -> ContextSettings:
+        """Derive the budgets from ``window_tokens`` unless set explicitly.
+
+        The stock defaults assume a 200k window; on a 16k model the 20k output
+        reserve alone is larger than the whole context.
+        """
+        explicit = self.model_fields_set
+        derived: dict[str, int] = {}
+        if self.window_tokens is not None:
+            derived["fallback_context_tokens"] = self.window_tokens
+        if self.small_profile:
+            # A small model also reasons worse over a long context, so the caps
+            # stop growing once the window is comfortable.
+            window = self.window_tokens or 32_768
+            tool_tokens = min(3_000, max(512, window // 12))
+            derived |= {
+                "compact_buffer_tokens": min(8_192, max(1_024, window // 8)),
+                "keep_tokens": min(8_000, max(1_024, window // 6)),
+                "summary_max_tokens": max(512, min(4_096, window // 10)),
+                "tool_output_max_tokens": tool_tokens,
+                "tool_output_max_lines": 300,
+                "tool_output_max_bytes": max(1_024, tool_tokens * 4),
+                "stale_tool_results_after": 6,
+            }
+        for name, value in derived.items():
+            if name not in explicit:
+                object.__setattr__(self, name, value)
+        return self
 
 
 class RuntimeSettings(BaseSettings):
