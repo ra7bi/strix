@@ -41,6 +41,53 @@
 ---
 
 
+## About this fork
+
+This is a fork of [usestrix/strix](https://github.com/usestrix/strix) that adds a **small-context profile** so Strix runs on small / local LLMs (Ollama, llama.cpp, LM Studio) — not just large frontier models.
+
+**Why the fork exists:** stock Strix sends ~50k tokens of system prompt and tool schemas on *every* request, and assumes a 200k context window for any model LiteLLM can't map. That doesn't fit models with a small window, and local servers like Ollama silently truncate the prompt instead of returning an error, so the agent quietly loses its tools. This fork makes the context window explicit and keeps each request small:
+
+- Declare the real window with `STRIX_CONTEXT_WINDOW`; every budget scales from it.
+- Checks the request size **before every model call** and compacts the conversation when it would not fit (instead of waiting for an overflow error that Ollama/llama.cpp never send).
+- Slim system prompt (skills load on demand), a role-based tool set with shortened descriptions, trimmed tool outputs, and sub-agents that start from their task alone — not a copy of the parent's history.
+
+**Result:** fixed per-request overhead drops from ~52k to ~5k (root) / ~11k (worker) tokens. With no window declared, behaviour is identical to upstream.
+
+Full details and per-server tuning: [`docs/llm-providers/local.mdx`](docs/llm-providers/local.mdx).
+
+### Install from this fork
+
+Requires [Docker](https://docs.docker.com/get-docker/) (for the sandbox), Python 3.12+, and [uv](https://docs.astral.sh/uv/).
+
+```bash
+git clone https://github.com/ra7bi/strix.git
+cd strix
+uv sync
+```
+
+Point Strix at your local model, declare the window, and run from the checkout (editable — this uses the fork's code):
+
+```bash
+export STRIX_LLM="ollama/qwen35-9b:fast"   # any Ollama / OpenAI-compatible model
+export LLM_API_BASE="http://localhost:11434"
+export LLM_API_KEY="ollama"
+export STRIX_CONTEXT_WINDOW=81920          # MUST match the server's num_ctx / --ctx-size
+uv run strix -t http://localhost:3000 --scan-mode quick
+```
+
+On Windows PowerShell:
+
+```powershell
+$env:STRIX_LLM="ollama/qwen35-9b:fast"; $env:LLM_API_BASE="http://localhost:11434"; $env:LLM_API_KEY="ollama"; $env:STRIX_CONTEXT_WINDOW="81920"
+uv run strix -t http://localhost:3000 --scan-mode quick
+```
+
+The small profile switches on automatically when `STRIX_CONTEXT_WINDOW` is 100k or less (or force it with `STRIX_CONTEXT_PROFILE=small`). Only scan targets you are authorized to test.
+
+> **TUI note:** the interactive dashboard needs the `strix-tui` binary. From a source checkout it is compiled on the fly if [Go](https://go.dev/dl/) is installed; otherwise add `-n` to run headless (results are written to `strix_runs/`).
+
+---
+
 ## Strix Overview
 
 Strix are autonomous AI penetration testing agents that act just like real hackers - they run your code dynamically, find vulnerabilities, and validate them through actual proofs-of-concept. Built for developers and security teams who need fast, accurate security testing without the overhead of manual pentesting or the false positives of static analysis tools.
