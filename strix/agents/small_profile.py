@@ -27,9 +27,6 @@ _SHARED = frozenset(
     {
         "think",
         "load_skill",
-        "create_todo",
-        "list_todos",
-        "mark_todo_done",
         "create_note",
         "list_notes",
         "get_note",
@@ -40,6 +37,10 @@ _SHARED = frozenset(
 # The root organises: it spawns and tracks workers and closes the scan.
 _ROOT_ONLY = frozenset(
     {
+        # The plan is the root's; a worker has one task and no list to keep.
+        "create_todo",
+        "list_todos",
+        "mark_todo_done",
         "create_agent",
         "wait_for_agents",
         "view_agent_graph",
@@ -98,7 +99,7 @@ _DESCRIPTIONS: dict[str, str] = {
     "create_agent": (
         "Start a worker agent on ONE narrow task. The worker sees only `task`, not your "
         "history, so write the target URL or path, what is already known and what counts "
-        "as success. Give 1-3 skills. It runs in the background; call wait_for_agents "
+        "as success. Give 1-2 skills. It runs in the background; call wait_for_agents "
         "for its result."
     ),
     "wait_for_agents": (
@@ -136,6 +137,12 @@ _PARAM_DESCRIPTIONS: dict[str, str] = {
     ),
     "severity_change_conditions": (
         "One sentence: what single piece of extra evidence would raise or lower the severity."
+    ),
+    # The stock text also carries the whole ``code_locations`` contract (~900 tokens).
+    "http_exchange_ids": (
+        "Ids of the captured proxy requests that prove the finding, exploit and baseline, "
+        "copied from list_requests or view_request. Omit only when there is no captured "
+        "HTTP evidence. Never invent ids."
     ),
     "code_locations": (
         "White-box findings only: list of objects with file, start_line, end_line and "

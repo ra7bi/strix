@@ -100,6 +100,8 @@ With a declared window of 100k or less (or `STRIX_CONTEXT_PROFILE=small`) Strix:
 
 - sends a short system prompt, with only the scan-mode skill inlined (others load on demand through `load_skill`);
 - gives the root agent orchestration tools and workers testing tools, with shortened descriptions, instead of the full set;
+- inlines the skills attached to a worker only while they fit about 15% of the window, and names the rest so the worker loads the one it needs with `load_skill`;
+- gives workers the scan mode in one line rather than the whole scan-mode skill, which only the root agent carries;
 - checks the request size before **every** model call and compacts the conversation when it would not fit, instead of waiting for an overflow error that Ollama and llama.cpp never send;
 - when compaction cannot help (the conversation is too short to summarise, or was just compacted), cuts the tool results inside the request so it still fits. A request is never sent over budget because a compaction failed;
 - replaces tool results older than a few calls with a one-line stub that keeps the path of the saved full output, and caps each new result more tightly;
@@ -120,7 +122,7 @@ After the first request to the model, Strix asks the server how much context it 
 
 - **The server serves less than you declared.** Strix prints a warning and uses the served size. Raise the server's context (`OLLAMA_CONTEXT_LENGTH` or `num_ctx` for Ollama, `--ctx-size` for llama.cpp) to use more. Note that Ollama's OpenAI-compatible `/v1` route ignores a `num_ctx` sent with the request; set it on the server or in the Modelfile.
 - **`STRIX_CONTEXT_PROFILE=small` without `STRIX_CONTEXT_WINDOW`.** Strix assumes 32768 tokens and says so. Declare the real size.
-- **A window under 24k.** Worker agents carry about 9k tokens of system prompt and tool schemas before any attached skill (3k to 6k each), so little is left to work in. Strix warns; 32k or more is recommended.
+- **A window under 24k.** Worker agents carry about 6.5k tokens of system prompt and tool schemas, plus the sandbox's shell and file tools, before any attached skill (3k to 6k each), so little is left to work in. Strix warns; 32k or more is recommended.
 
 If the server cannot be asked (another runner, or the model is not loaded yet), Strix trusts the declared value.
 

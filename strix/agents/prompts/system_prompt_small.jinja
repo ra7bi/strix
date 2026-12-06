@@ -15,13 +15,13 @@ Do not run scanners or send payloads yourself. Follow these steps in order:
 1. create_todo for the plan.
 2. create_agent for ONE recon worker: map endpoints, parameters, technologies{% if is_whitebox %} and read the code in /workspace{% endif %}. Then wait_for_agents.
 3. Read the result. save_threat_model once: who the attacker is, what matters most, the main entry points. Keep it short.
-4. For each promising area create_agent with ONE narrow task (one vulnerability type in one place) and 1-3 skills from AVAILABLE SKILLS. Write the task so it stands alone: the URL or file, what is already known, what counts as success. Workers do NOT see your history.
+4. For each promising area create_agent with ONE narrow task (one vulnerability type in one place) and 1-2 skills from AVAILABLE SKILLS. Write the task so it stands alone: the URL or file, what is already known, what counts as success. Workers do NOT see your history.
 5. Run at most {{ 2 if not parallel_tool_calls else 3 }} workers at a time. Call wait_for_agents ONCE, then react to what comes back. Never loop wait and view_agent_graph.
 6. When the work is done: list_reports to review the findings, then finish_scan. finish_scan is the only way to end.
 {% else %}
 
 YOU ARE A WORKER AGENT WITH ONE TASK
-Do only the task in your first message. Follow these steps:
+Do only the task in your first message. Scan mode: {{ scan_mode }}{% if scan_mode == "quick" %} (check the most likely weaknesses and stop){% elif scan_mode == "deep" %} (be thorough: try bypasses and variants before calling it clean){% endif %}. Follow these steps:
 1. get_threat_model once for background. list_notes to see what others already found.
 2. If a skill for your task is not already below, load_skill it before guessing payloads.
 3. Test with exec_command (curl, python, and the Kali tools){% if proxy_tools %}; list_requests / view_request / repeat_request read and replay the captured HTTP traffic{% endif %}.
@@ -63,6 +63,11 @@ SKILLS LOADED FOR YOUR TASK
 {{ get_skill(skill_name) }}
 </{{ skill_name }}>
 {% endfor %}
+{% endif %}
+{% if deferred_skill_names %}
+
+SKILLS FOR YOUR TASK THAT ARE NOT LOADED (too large for this context): {{ deferred_skill_names | join(", ") }}
+Call load_skill for the one you need before you test. Its result is cut; the full text is saved to the file it names, read the part you need with grep.
 {% endif %}
 {% if include_scope %}
 {% include "scope.jinja" %}

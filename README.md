@@ -53,7 +53,7 @@ This is a fork of [usestrix/strix](https://github.com/usestrix/strix) that adds 
 - At startup, reads the context size the server actually loaded (Ollama `/api/ps`, llama.cpp `/props`) and lowers the window to it if you declared more.
 - Slim system prompt (skills load on demand), a role-based tool set with shortened descriptions, trimmed tool outputs, and sub-agents that start from their task alone — not a copy of the parent's history.
 
-**Result:** fixed per-request overhead drops from ~52k to ~5.5k (root) / ~9k (worker, before attached skills) tokens. Use a window of 24k or more; 32k+ is recommended. With no window declared, behaviour is identical to upstream.
+**Result:** fixed per-request overhead drops from ~52k to ~5.5k (root) / ~6.5k (worker, before attached skills) tokens. Skills attached to a worker are inlined only while they fit about 15% of the window; the rest are named and loaded on demand. Use a window of 24k or more; 32k+ is recommended. With no window declared, behaviour is identical to upstream.
 
 Full details and per-server tuning: [`docs/llm-providers/local.mdx`](docs/llm-providers/local.mdx).
 

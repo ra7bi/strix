@@ -144,3 +144,55 @@ def test_compaction_still_clips_plain_prose() -> None:
     before = think.description
     after = compact_tool(think).description
     assert len(after) <= len(before)
+
+
+@pytest.mark.usefixtures("small_profile")
+def test_small_worker_carries_no_plan_tools_or_scan_mode_skill() -> None:
+    worker = _build(is_root=False)
+    names = {t.name for t in worker.tools}
+    assert not names & {"create_todo", "list_todos", "mark_todo_done"}
+    assert {"create_todo", "list_todos", "mark_todo_done"} <= {
+        t.name for t in _build(is_root=True).tools
+    }
+    # The worker is told the mode in a line instead of carrying its skill.
+    assert "Scan mode: standard" in worker.instructions
+    assert "<standard>" not in worker.instructions
+    assert "<standard>" in _build(is_root=True).instructions
+    # Prompt plus tool schemas: about 6.5k tokens, down from 9k.
+    assert _size(worker) < 30_000
+
+
+@pytest.mark.usefixtures("small_profile")
+def test_small_report_tool_does_not_repeat_the_code_location_contract() -> None:
+    tools = {t.name: t for t in _build(is_root=False).tools}
+    exchange_ids = tools["create_vulnerability_report"].params_json_schema["properties"][
+        "http_exchange_ids"
+    ]
+    assert len(exchange_ids["description"]) < 300
+    assert "fix_before" not in exchange_ids["description"]
+
+
+def test_attached_skills_that_do_not_fit_are_named_not_inlined(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    skills = ["vulnerabilities/sql_injection", "vulnerabilities/xss", "vulnerabilities/ssti"]
+    monkeypatch.setenv("STRIX_CONTEXT_WINDOW", "16384")
+    monkeypatch.setattr(loader, "_cached", None)
+    try:
+        cramped = _build(is_root=False, skills=skills).instructions
+    finally:
+        monkeypatch.setattr(loader, "_cached", None)
+    assert "SKILLS FOR YOUR TASK THAT ARE NOT LOADED" in cramped
+    assert "ssti" in cramped.split("SKILLS FOR YOUR TASK THAT ARE NOT LOADED")[1].splitlines()[0]
+    assert "<ssti>" not in cramped
+    # A sixth of the window at most goes to attached skills.
+    assert len(cramped) < 16_384 * 4 * 0.45
+
+    monkeypatch.setenv("STRIX_CONTEXT_WINDOW", "98000")
+    monkeypatch.setattr(loader, "_cached", None)
+    try:
+        roomy = _build(is_root=False, skills=skills).instructions
+    finally:
+        monkeypatch.setattr(loader, "_cached", None)
+    assert "NOT LOADED" not in roomy
+    assert "<ssti>" in roomy

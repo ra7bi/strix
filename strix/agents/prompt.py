@@ -53,12 +53,15 @@ def _resolve_skills(
        applyable ``fix_after``) and ``analysis/source_aware_discovery``.
     """
     ordered: list[str] = list(requested or [])
-    ordered.append(f"scan_modes/{scan_mode}")
+    if not small or is_root:
+        ordered.append(f"scan_modes/{scan_mode}")
     if is_diff_scoped:
         ordered.append("scan_modes/diff")
     if small:
-        # Small-context profile: only the scan mode rides in every prompt. The
-        # rest (~12k tokens) stays reachable through ``load_skill``.
+        # Small-context profile: only the scan mode rides in the prompt, and the
+        # depth mode only in the root's: it plans the scan, while a worker does
+        # the one task it was given and is told the mode in a line. The rest
+        # (~12k tokens) stays reachable through ``load_skill``.
         return list(dict.fromkeys(skill for skill in ordered if skill))
     ordered.append("tooling/agent_browser")
     ordered.append("tooling/python")
@@ -79,6 +82,39 @@ def _resolve_skills(
             deduped.append(skill)
             seen.add(skill)
     return deduped
+
+
+# Share of a small window that skills attached to one agent may fill. The
+# prompt and tool schemas already take several thousand tokens of it.
+_ATTACHED_SKILLS_WINDOW_SHARE = 0.15
+
+
+def _fit_requested_skills(
+    skill_content: dict[str, str], shared: set[str], window_tokens: int | None
+) -> tuple[dict[str, str], list[str]]:
+    """Keep the attached skills that fit a small window; name the rest.
+
+    Skills are 3k to 6k tokens each, so two or three of them can outgrow a
+    16k or 32k window before the agent has done anything. Those that do not
+    fit stay available through ``load_skill``, and the prompt says which.
+    """
+    if not window_tokens:
+        return skill_content, []
+    room = int(window_tokens * _ATTACHED_SKILLS_WINDOW_SHARE)
+    kept: dict[str, str] = {}
+    deferred: list[str] = []
+    for name, text in skill_content.items():
+        if name in shared:
+            kept[name] = text
+            continue
+        # ~4 characters per token; the prompt is sized exactly later, per turn.
+        cost = len(text) // 4
+        if cost <= room:
+            kept[name] = text
+            room -= cost
+        else:
+            deferred.append(name)
+    return kept, deferred
 
 
 def render_system_prompt(
@@ -136,6 +172,11 @@ def render_system_prompt(
         skill_content = load_skills(
             skills_to_load, supports_images=supports_images, coverage_tools=coverage_tools
         )
+        deferred_skills: list[str] = []
+        if small:
+            skill_content, deferred_skills = _fit_requested_skills(
+                skill_content, shared, load_settings().context.window_tokens
+            )
         env.globals["get_skill"] = lambda name: skill_content.get(name, "")
 
         # Skills every agent of this kind loads come first, so siblings share them
@@ -143,6 +184,8 @@ def render_system_prompt(
         template = "system_prompt_small.jinja" if small else "system_prompt.jinja"
         rendered = env.get_template(template).render(
             is_whitebox=is_whitebox,
+            scan_mode=scan_mode,
+            deferred_skill_names=deferred_skills,
             shared_skill_names=[name for name in skill_content if name in shared],
             requested_skill_names=[name for name in skill_content if name not in shared],
             available_skills=get_available_skills(),
