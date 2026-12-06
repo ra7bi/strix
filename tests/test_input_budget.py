@@ -9,7 +9,7 @@ import pytest
 from agents.run_config import CallModelData, ModelInputData, RunConfig
 
 from strix.config import ContextSettings
-from strix.llm import context_budget, input_budget
+from strix.llm import compaction, context_budget, input_budget
 
 
 if TYPE_CHECKING:
@@ -153,9 +153,21 @@ async def test_filter_passes_a_request_that_fits(monkeypatch: pytest.MonkeyPatch
 
 
 async def test_filter_stops_a_request_that_does_not_fit(monkeypatch: pytest.MonkeyPatch) -> None:
-    call_filter = _filter(monkeypatch, ContextSettings(window_tokens=32_768))
+    call_filter = _filter(
+        monkeypatch, ContextSettings(window_tokens=32_768, stale_tool_results_after=0)
+    )
     with pytest.raises(input_budget.ContextBudgetExceededError):
         await call_filter(_data(_tool_turns(40)))
+
+
+async def test_filter_measures_after_stubbing_stale_results(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 40 KB of results, but all except the newest few are stubbed before the
+    # request is sized, so nothing needs compacting.
+    call_filter = _filter(monkeypatch, ContextSettings(window_tokens=32_768))
+    result = await call_filter(_data(_tool_turns(40)))
+    assert sum(1 for i in result.input if str(i.get("output", "")).startswith("[older")) == 30
 
 
 async def test_filter_does_not_loop_when_only_the_prompt_is_too_big(
@@ -165,6 +177,87 @@ async def test_filter_does_not_loop_when_only_the_prompt_is_too_big(
     call_filter = _filter(monkeypatch, ContextSettings(window_tokens=32_768))
     result = await call_filter(_data(_tool_turns(2), instructions="s" * 100_000))
     assert len(result.input) == 5
+
+
+def _sent_size(result: ModelInputData, instructions: str) -> int:
+    fixed = len(f"{instructions}\n{input_budget._tools_text(_data([]).agent)}")
+    return fixed + len(compaction._serialize_items(list(result.input)))
+
+
+async def test_filter_cuts_results_when_compaction_cannot_help(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Too few turns to summarise, yet the prompt leaves no room for them whole.
+    context = ContextSettings(window_tokens=6_000, compact_buffer_tokens=1_000, keep_tokens=1_500,
+                              summary_max_tokens=500, stale_tool_results_after=0)  # fmt: skip
+    call_filter = _filter(monkeypatch, context)
+    instructions = "s" * 3_600
+    items = _tool_turns(2)
+    result = await call_filter(_data(items, instructions=instructions))
+    assert _sent_size(result, instructions) <= 5_000
+    # Nothing is dropped: every call still has its result.
+    assert [i.get("call_id") for i in result.input] == [i.get("call_id") for i in items]
+    assert items[2]["output"] == "x" * 1000
+
+
+async def test_filter_waits_for_growth_before_asking_for_another_compaction(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    context = ContextSettings(window_tokens=6_000, compact_buffer_tokens=1_000, keep_tokens=1_500,
+                              summary_max_tokens=500, stale_tool_results_after=0)  # fmt: skip
+    _use_context(monkeypatch, context)
+    monkeypatch.setattr(input_budget, "count_tokens", lambda _m, t: len(t))
+    monkeypatch.setattr(input_budget, "output_limit", lambda _m: 0)
+    state = input_budget.BudgetState()
+    call_filter = input_budget.with_context_budget(RunConfig(model="ollama/tiny"), state)
+    call_filter = call_filter.call_model_input_filter
+    assert call_filter is not None
+    items = _tool_turns(8)
+    with pytest.raises(input_budget.ContextBudgetExceededError):
+        await call_filter(_data(items))
+
+    state.defer_compaction(len(items))
+    result = await call_filter(_data(items))
+    assert _sent_size(result, "sys") <= 5_000
+
+    grown = _tool_turns(8 + input_budget.COMPACT_RETRY_ITEMS)
+    with pytest.raises(input_budget.ContextBudgetExceededError):
+        await call_filter(_data(grown))
+
+
+def test_stub_keeps_the_path_of_a_saved_result() -> None:
+    saved = "head\n[... 9 lines (900 bytes) truncated — full output saved to /workspace/.tool-output/ab.txt in the sandbox ...]\n"  # noqa: E501
+    items = _tool_turns(6, text=saved + "y" * 600)
+    out = input_budget.elide_stale_tool_results(items, 3)
+    assert "/workspace/.tool-output/ab.txt" in out[2]["output"]
+    assert len(out[2]["output"]) < 250
+
+
+def test_server_token_counts_tighten_the_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    _use_context(monkeypatch, ContextSettings(window_tokens=32_768))
+    state = input_budget.BudgetState(last_estimate=10_000)
+    state.observe("ollama/tiny", 13_000)
+    assert state.ratio == pytest.approx(1.3)
+    # A lower count (a server reporting only uncached tokens) is not trusted at once.
+    state.last_estimate = 10_000
+    state.observe("ollama/tiny", 2_000)
+    assert 1.0 < state.ratio < 1.3
+    state.last_estimate = 10_000
+    state.observe("ollama/tiny", 90_000)
+    assert state.ratio == 2.0
+
+
+def test_budget_state_lives_in_the_run_context() -> None:
+    context: dict[str, Any] = {}
+    assert input_budget.budget_state(context) is input_budget.budget_state(context)
+    assert input_budget.budget_state(None) is not input_budget.budget_state(None)
+
+
+def test_forced_small_profile_assumes_a_window() -> None:
+    context = ContextSettings(profile="small")
+    assert context.window_tokens == 32_768
+    assert not context.window_declared
+    assert ContextSettings(window_tokens=16_384).window_declared
 
 
 async def test_filter_elides_and_chains_inner_filter(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -157,6 +157,22 @@ async def warm_up_llm() -> None:
         await preflight_model_connection(raw_model, settings=settings)
         logger.info("LLM warm-up succeeded for model %s", (llm.model or "").strip())
 
+        # After the first request, so a local server has the model loaded and
+        # can say how much context it gave it.
+        from strix.interface.context_check import check_context_window
+
+        for warning in await asyncio.to_thread(check_context_window, settings):
+            logger.warning("%s", warning)
+            console.print(
+                Panel(
+                    Text(warning, style="white"),
+                    title="[bold yellow]CONTEXT WINDOW",
+                    title_align="left",
+                    border_style="yellow",
+                    padding=(1, 2),
+                )
+            )
+
         if settings.dedupe.model:
             from strix.report.dedupe import resolve_dedupe_model
 

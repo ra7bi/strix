@@ -44,7 +44,12 @@ from strix.core.sessions import (
 )
 from strix.llm import request_log
 from strix.llm.compaction import is_context_overflow, maybe_compact
-from strix.llm.input_budget import ContextBudgetExceededError, with_context_budget
+from strix.llm.input_budget import (
+    BUDGET_STATE_KEY,
+    ContextBudgetExceededError,
+    budget_state,
+    with_context_budget,
+)
 from strix.skills import skill_turn_limit
 
 
@@ -815,7 +820,7 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
 ) -> RunResultBase | None:
     image_strips = 0
     compactions = 0
-    budget_guard = True
+    budget = budget_state(context)
     model_retries = 0
     request_log.set_retry_attempt(0)
     while True:
@@ -839,9 +844,7 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
             stream = Runner.run_streamed(
                 agent,
                 input=input_data,
-                run_config=_with_image_scrub(
-                    with_context_budget(run_config) if budget_guard else run_config, context
-                ),
+                run_config=_with_image_scrub(with_context_budget(run_config, budget), context),
                 context=context,
                 max_turns=max_turns,
                 session=session,
@@ -924,14 +927,19 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
                     logger.exception("budget compaction failed for %s", agent_id)
                     compacted = False
                 if not compacted:
-                    # Nothing left to summarise: send the request as it is and let
-                    # the provider's own overflow handling decide.
-                    budget_guard = False
                     logger.warning(
                         "could not compact %s under its context budget; "
-                        "continuing without the per-turn check",
+                        "cutting tool results in the request instead",
                         agent_id,
                     )
+                # Done or not, the next compaction waits for the history to
+                # grow; until then the filter shrinks the request itself, so a
+                # window that is too small cannot compact on every turn.
+                try:
+                    budget.defer_compaction(len(await session.get_items()))
+                except Exception:
+                    logger.exception("could not size %s session after compaction", agent_id)
+                    budget.defer_compaction(budget.compact_retry_at)
                 input_data = []
                 continue
             if (
@@ -1254,6 +1262,8 @@ async def _start_child_runner(
     )
 
     child_ctx: dict[str, Any] = dict(parent_ctx)
+    # Each agent sizes its own requests.
+    child_ctx.pop(BUDGET_STATE_KEY, None)
     child_ctx["agent_id"] = child_id
     child_ctx["parent_id"] = parent_id
     child_ctx["task"] = task

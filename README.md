@@ -49,9 +49,11 @@ This is a fork of [usestrix/strix](https://github.com/usestrix/strix) that adds 
 
 - Declare the real window with `STRIX_CONTEXT_WINDOW`; every budget scales from it.
 - Checks the request size **before every model call** and compacts the conversation when it would not fit (instead of waiting for an overflow error that Ollama/llama.cpp never send).
+- When compaction cannot help, cuts tool results inside the request so it still fits; a request is never sent over budget.
+- At startup, reads the context size the server actually loaded (Ollama `/api/ps`, llama.cpp `/props`) and lowers the window to it if you declared more.
 - Slim system prompt (skills load on demand), a role-based tool set with shortened descriptions, trimmed tool outputs, and sub-agents that start from their task alone — not a copy of the parent's history.
 
-**Result:** fixed per-request overhead drops from ~52k to ~5k (root) / ~11k (worker) tokens. With no window declared, behaviour is identical to upstream.
+**Result:** fixed per-request overhead drops from ~52k to ~5.5k (root) / ~9k (worker, before attached skills) tokens. Use a window of 24k or more; 32k+ is recommended. With no window declared, behaviour is identical to upstream.
 
 Full details and per-server tuning: [`docs/llm-providers/local.mdx`](docs/llm-providers/local.mdx).
 
@@ -82,7 +84,7 @@ $env:STRIX_LLM="ollama/qwen35-9b:fast"; $env:LLM_API_BASE="http://localhost:1143
 uv run strix -t http://localhost:3000 --scan-mode quick
 ```
 
-The small profile switches on automatically when `STRIX_CONTEXT_WINDOW` is 100k or less (or force it with `STRIX_CONTEXT_PROFILE=small`). Only scan targets you are authorized to test.
+The small profile switches on automatically when `STRIX_CONTEXT_WINDOW` is 100k or less (or force it with `STRIX_CONTEXT_PROFILE=small`, which assumes 32768 tokens if no window is declared). Only scan targets you are authorized to test.
 
 > **TUI note:** the interactive dashboard needs the `strix-tui` binary. From a source checkout it is compiled on the fly if [Go](https://go.dev/dl/) is installed; otherwise add `-n` to run headless (results are written to `strix_runs/`).
 

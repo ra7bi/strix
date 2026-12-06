@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 from agents.lifecycle import RunHooks
 
 from strix.core.agents import BudgetPolicy, coordinator_from_context
+from strix.llm.input_budget import BUDGET_STATE_KEY, BudgetState
 from strix.report.state import get_global_report_state, record_tool_call
 
 
@@ -175,6 +176,17 @@ def _wrapup_directive(context: RunContextWrapper[dict[str, Any]], stage: int) ->
 
 def _urgency(stage: int) -> str:
     return _STAGE_LABELS[stage]
+
+
+def _calibrate_context_budget(ctx: dict[str, Any], model: Any, response: ModelResponse) -> None:
+    """Feed the server's prompt-token count back to the per-turn budget filter."""
+    state = ctx.get(BUDGET_STATE_KEY)
+    if not isinstance(state, BudgetState) or not isinstance(model, str):
+        return
+    try:
+        state.observe(model, int(getattr(response.usage, "input_tokens", 0) or 0))
+    except Exception:
+        logger.exception("context budget calibration failed")
 
 
 class ReportUsageHooks(RunHooks[dict[str, Any]]):
@@ -416,11 +428,13 @@ class ReportUsageHooks(RunHooks[dict[str, Any]]):
         agent: Agent[dict[str, Any]],
         response: ModelResponse,
     ) -> None:
+        ctx = context.context if isinstance(context.context, dict) else {}
+        _calibrate_context_budget(ctx, ctx.get(LLM_MODEL_KEY) or self._model, response)
+
         report_state = get_global_report_state()
         if report_state is None:
             return
 
-        ctx = context.context if isinstance(context.context, dict) else {}
         agent_name = getattr(agent, "name", None)
         if not isinstance(agent_name, str):
             agent_name = None

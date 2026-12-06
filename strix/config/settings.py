@@ -20,6 +20,12 @@ SMALL_CONTEXT_MAX_TOKENS = 100_000
 
 ContextProfile = Literal["auto", "small", "full"]
 
+# Window assumed when the small profile is forced without declaring one, so the
+# per-turn budget check still has a size to hold requests to.
+ASSUMED_SMALL_CONTEXT_TOKENS = 32_768
+# Below this the prompt and tool schemas of a worker leave almost no room.
+RECOMMENDED_MIN_CONTEXT_TOKENS = 24_000
+
 
 def _lowercase(value: object) -> object:
     """Enum-like env values are matched case-insensitively (``None`` is ``none``)."""
@@ -233,6 +239,11 @@ class ContextSettings(BaseSettings):
             return self.profile == "small"
         return self.window_tokens is not None and self.window_tokens <= SMALL_CONTEXT_MAX_TOKENS
 
+    @property
+    def window_declared(self) -> bool:
+        """Whether the operator stated the window (it is assumed otherwise)."""
+        return "window_tokens" in self.model_fields_set
+
     @field_validator("profile", mode="before")
     @classmethod
     def _normalize_case(cls, value: object) -> object:
@@ -246,13 +257,15 @@ class ContextSettings(BaseSettings):
         reserve alone is larger than the whole context.
         """
         explicit = self.model_fields_set
+        if self.profile == "small" and self.window_tokens is None:
+            object.__setattr__(self, "window_tokens", ASSUMED_SMALL_CONTEXT_TOKENS)
         derived: dict[str, int] = {}
         if self.window_tokens is not None:
             derived["fallback_context_tokens"] = self.window_tokens
         if self.small_profile:
             # A small model also reasons worse over a long context, so the caps
             # stop growing once the window is comfortable.
-            window = self.window_tokens or 32_768
+            window = self.window_tokens or ASSUMED_SMALL_CONTEXT_TOKENS
             tool_tokens = min(3_000, max(512, window // 12))
             derived |= {
                 "compact_buffer_tokens": min(8_192, max(1_024, window // 8)),

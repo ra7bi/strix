@@ -171,3 +171,46 @@ async def test_run_cycle_compacts_and_finishes(monkeypatch: pytest.MonkeyPatch) 
     items = await session.get_items()
     assert cast("dict[str, Any]", items[0])["content"].startswith("<conversation-checkpoint>")
     session.close()
+
+
+async def test_run_cycle_stays_in_the_window_when_compaction_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A prompt that fills most of the window puts the request over budget
+    while the session is still too short to summarise. The request must be cut
+    to fit, not sent as it is for the rest of the cycle."""
+    _use_context(monkeypatch, _small_window())
+    summaries: list[str] = []
+
+    async def _fake_summarize(_model: str, prompt: str, *_a: Any, **_k: Any) -> str:
+        summaries.append(prompt)
+        return "s" * 500
+
+    monkeypatch.setattr(compaction, "_summarize", _fake_summarize)
+    model = _ScriptedModel(tool_turns=12)
+    session = SQLiteSession("budget-refused")
+    coordinator = AgentCoordinator()
+    await coordinator.register("root", "strix", parent_id=None)
+    instructions = "i" * 3_600
+
+    result = await execution._run_cycle(
+        Agent(name="a", instructions=instructions, tools=[probe]),
+        coordinator,
+        "root",
+        input_data="task",
+        run_config=RunConfig(model="tiny", model_provider=_Provider(model)),
+        context={},
+        max_turns=100,
+        session=session,
+        interactive=False,
+        event_sink=None,
+        hooks=None,
+    )
+
+    assert cast("Any", result).final_output == "done"
+    assert model.calls == 13
+    largest = max(len(compaction._serialize_items(sent)) for sent in model.inputs)
+    assert len(instructions) + largest < 6_000
+    # Compaction is retried once the session has grown, not on every turn.
+    assert 1 <= len(summaries) <= 6
+    session.close()

@@ -101,7 +101,9 @@ With a declared window of 100k or less (or `STRIX_CONTEXT_PROFILE=small`) Strix:
 - sends a short system prompt, with only the scan-mode skill inlined (others load on demand through `load_skill`);
 - gives the root agent orchestration tools and workers testing tools, with shortened descriptions, instead of the full set;
 - checks the request size before **every** model call and compacts the conversation when it would not fit, instead of waiting for an overflow error that Ollama and llama.cpp never send;
-- replaces tool results older than a few calls with a one-line stub, and caps each new result more tightly (the full output is still saved in the sandbox);
+- when compaction cannot help (the conversation is too short to summarise, or was just compacted), cuts the tool results inside the request so it still fits. A request is never sent over budget because a compaction failed;
+- replaces tool results older than a few calls with a one-line stub that keeps the path of the saved full output, and caps each new result more tightly;
+- corrects its token estimate from the prompt size the server reports after each call, and keeps a 10% margin on top;
 - starts sub-agents from their task text alone rather than a copy of the parent's history.
 
 | Variable | Default | Meaning |
@@ -111,6 +113,16 @@ With a declared window of 100k or less (or `STRIX_CONTEXT_PROFILE=small`) Strix:
 | `STRIX_CONTEXT_STALE_TOOL_RESULTS` | `6` in the small profile | Keep this many recent tool results verbatim (`0` keeps all) |
 
 Every other `STRIX_CONTEXT_*` and `STRIX_TOOL_OUTPUT_*` value is derived from the window unless you set it yourself.
+
+### What Strix checks at startup
+
+After the first request to the model, Strix asks the server how much context it actually loaded the model with (Ollama: `/api/ps`; llama.cpp: `/props`) and compares it with `STRIX_CONTEXT_WINDOW`:
+
+- **The server serves less than you declared.** Strix prints a warning and uses the served size. Raise the server's context (`OLLAMA_CONTEXT_LENGTH` or `num_ctx` for Ollama, `--ctx-size` for llama.cpp) to use more. Note that Ollama's OpenAI-compatible `/v1` route ignores a `num_ctx` sent with the request; set it on the server or in the Modelfile.
+- **`STRIX_CONTEXT_PROFILE=small` without `STRIX_CONTEXT_WINDOW`.** Strix assumes 32768 tokens and says so. Declare the real size.
+- **A window under 24k.** Worker agents carry about 9k tokens of system prompt and tool schemas before any attached skill (3k to 6k each), so little is left to work in. Strix warns; 32k or more is recommended.
+
+If the server cannot be asked (another runner, or the model is not loaded yet), Strix trusts the declared value.
 
 ## Tool calling must return structured `tool_calls`
 
@@ -136,7 +148,7 @@ The fix belongs on the inference server: it must be configured to parse the mode
 **Ollama**
 - Use a recent Ollama and a model whose template wires tools. Modern Ollama refuses tools (`tools param requires --jinja flag`) if the template lacks tool support.
 - For reasoning models (e.g. qwen3), disable the model's **thinking** mode — thinking left on frequently pushes the tool call into the text `content` instead of the structured `tool_calls` field. Turn it off on the Ollama side (a non-thinking model variant, or `think: false` in the model's parameters / `Modelfile`).
-- Raise **`num_ctx`** to at least 16k–32k. Strix sends a large system prompt plus many tool schemas; at Ollama's small default context the tool definitions are truncated out of the prompt and the model stops emitting valid calls. A short test prompt can look fine while a real scan fails, so set this explicitly rather than inferring it from a quick check.
+- Raise **`num_ctx`** to at least 24k; 32k or more is recommended. Strix sends a large system prompt plus many tool schemas; at Ollama's small default context the tool definitions are truncated out of the prompt and the model stops emitting valid calls. A short test prompt can look fine while a real scan fails, so set this explicitly rather than inferring it from a quick check.
 
 **vLLM**
 - Start with `--enable-auto-tool-choice`, a matching `--tool-call-parser` (`hermes`, `qwen3_xml`, or `llama3_json`), and a matching `--reasoning-parser` for reasoning models.
